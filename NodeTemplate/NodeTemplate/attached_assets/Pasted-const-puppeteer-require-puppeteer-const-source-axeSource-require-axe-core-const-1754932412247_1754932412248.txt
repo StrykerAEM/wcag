@@ -1,0 +1,85 @@
+const puppeteer = require('puppeteer');
+const { source: axeSource } = require('axe-core');
+
+const readline = require('readline');
+
+async function runAxeScan(url, wcagVersion) {
+  const browser = await puppeteer.launch({
+    args: ['--no-sandbox', '--disable-setuid-sandbox'],
+    headless: true,
+  });
+  const page = await browser.newPage();
+  await page.goto(url, { waitUntil: 'networkidle2' });
+
+  await page.evaluate(axeSource);
+
+  const results = await page.evaluate(async (wcagVersion) => {
+    return await axe.run({
+      runOnly: {
+        type: 'tag',
+        values: wcagVersion === '2.1' ? ['wcag2a', 'wcag2aa'] : ['wcag2a', 'wcag2aa', 'wcag22aa'],
+      },
+    });
+  }, wcagVersion);
+
+  await browser.close();
+  return results;
+}
+
+function getNewViolations(newer, older) {
+  const olderIds = new Set();
+  for (const v of older.violations) {
+    olderIds.add(v.id + '|' + v.nodes.map(n => n.target.join(',')).join('|'));
+  }
+
+  return newer.violations.filter(v => {
+    // Check if any node in this violation is new (not in older)
+    return v.nodes.some(n => !olderIds.has(v.id + '|' + n.target.join(',')));
+  });
+}
+
+async function main() {
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stdout,
+  });
+
+  rl.question('Enter URL to scan (include https://): ', async (url) => {
+    if (!url.startsWith('http')) {
+      console.log('Please enter a valid URL starting with http or https');
+      rl.close();
+      return;
+    }
+
+    console.log(`Running WCAG 2.1 scan on ${url}...`);
+    const results21 = await runAxeScan(url, '2.1');
+
+    console.log(`Running WCAG 2.2 scan on ${url}...`);
+    const results22 = await runAxeScan(url, '2.2');
+
+    const newIssues = getNewViolations(results22, results21);
+
+    console.log(`\n=== Summary ===`);
+    console.log(`WCAG 2.1 Violations found: ${results21.violations.length}`);
+    console.log(`WCAG 2.2 Violations found: ${results22.violations.length}`);
+    console.log(`New WCAG 2.2-only violations: ${newIssues.length}\n`);
+
+    if (newIssues.length) {
+      console.log('2.2-only issues:');
+      for (const v of newIssues) {
+        console.log(`\nRule: ${v.id}`);
+        console.log(`Description: ${v.description}`);
+        for (const node of v.nodes) {
+          console.log(` - Affected element: ${node.target.join(', ')}`);
+          console.log(`   Failure summary: ${node.failureSummary || 'N/A'}`);
+        }
+      }
+    } else {
+      console.log('No new WCAG 2.2-specific issues found.');
+    }
+
+    rl.close();
+  });
+}
+
+main();
